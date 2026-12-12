@@ -217,6 +217,32 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.gt, result.challenge), ("GT", "CH"))
         self.assertEqual(result.validate, "VALIDATE")
 
+    async def test_click_refreshes_when_margin_below_min_margin(self):
+        class MarginSolver:
+            def __init__(self):
+                self.calls = 0
+
+            def solve(self, image):
+                self.calls += 1
+                margin = 0.03 if self.calls == 1 else 0.40
+                return SimpleNamespace(coords=[(120.0, 80.0)], margin=margin)
+
+        solver = MarginSolver()
+        http = FakeHTTPClient("click")
+        client = Client(
+            click_solver=solver,
+            http_client=http,
+            get_base_url="https://get.test",
+            visit_base_url="http://visit.test",
+            max_attempts=2,
+            min_margin=0.10,
+            verify_delay=0,
+        )
+        result = await client.solve("GT", "CH")
+        self.assertEqual(result.validate, "VALIDATE")
+        self.assertEqual(solver.calls, 2)
+        self.assertTrue(any(url.endswith("/refresh.php") for url, _ in http.calls))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -85,6 +85,9 @@ class Client:
 
     省略 ``click_solver`` 时，首次遇到点选验证码才懒加载并缓存内置求解器；显式传入 ``None``
     禁用点选求解；也可注入兼容的求解器，用于测试或定制运行时。
+
+    ``min_margin`` 大于 0 时，点选结果的 ``margin`` 低于该值即视为歧义样本，不提交而直接换图重试，
+    消耗一次 ``max_attempts``。结果对象没有 ``margin`` 属性时不做此项检查。
     """
 
     def __init__(
@@ -97,6 +100,7 @@ class Client:
         max_attempts: int = 1,
         verify_delay: float = 2.0,
         timeout: float = 15.0,
+        min_margin: float = 0.0,
     ) -> None:
         self._click_solver: Optional[Any] = (
             None if click_solver is _DEFAULT_SOLVER else click_solver
@@ -107,6 +111,7 @@ class Client:
         self.visit_base_url = visit_base_url.rstrip("/")
         self.max_attempts = max(1, int(max_attempts))
         self.verify_delay = max(0.0, float(verify_delay))
+        self.min_margin = max(0.0, float(min_margin))
         self._owns_http_client = http_client is None
         if http_client is None:
             http_client = HttpClient(timeout=timeout)
@@ -214,6 +219,14 @@ class Client:
         coords = list(result.coords)
         if not coords:
             raise _RetryableSolveError() from RuntimeError("solver returned no matches")
+        if self.min_margin > 0.0:
+            margin = getattr(result, "margin", None)
+            if margin is not None and margin < self.min_margin:
+                raise _RetryableSolveError() from UnsolvableImageError(
+                    "assignment margin {:.4f} below min_margin {:.4f}".format(
+                        margin, self.min_margin
+                    )
+                )
         w = click_w(coords, gt, challenge)
         await self._sleep_until(issued)
         return await self._verify(gt, challenge, w)

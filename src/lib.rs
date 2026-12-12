@@ -1,10 +1,8 @@
 //! `gtlv-core` 的 Python 绑定。
 //!
-//! 检测框、特征向量与提示词字数原样上交 Python；指派、`w` 生成与滑动求解在 Python 层实现。
+//! 检测框、特征向量、提示词字数与滑动缺口定位由 Rust 原生提供；指派、`w` 生成与轨迹编码在 Python 层实现。
 //!
 //! 模型由 `gtlv-core` 经 `include_bytes!` 携带，无需模型文件或临时目录。
-
-use std::sync::Mutex;
 
 use gtlv_core::{Engine, PerfTimer};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -34,9 +32,9 @@ impl Detection {
 pub struct DetectResult {
     /// 答案格，已完成 NMS 与数量截断。
     pub detections: Vec<Py<Detection>>,
-    /// 各答案格的 512 维特征，与 `detections` 一一对应且顺序一致。
+    /// 各答案格的 L2 归一化特征，与 `detections` 一一对应且顺序一致。
     pub answer_features: Vec<Vec<f64>>,
-    /// 提示词各字的 512 维特征，按自左至右排列。
+    /// 提示词各字的 L2 归一化特征，按自左至右排列。
     pub prompt_features: Vec<Vec<f64>>,
     /// 提示词整体框；未检出时为 `None`。
     pub prompt_box: Option<(f64, f64, f64, f64)>,
@@ -56,10 +54,10 @@ impl DetectResult {
 /// 推理器：进程内构造一次、反复调用 `detect`。
 ///
 /// 构造开销以模型加载与图优化为主（数百毫秒），应复用而非每次求解都新建。
-/// `detect` 可从多个线程调用，内部以互斥串行化。
+/// 底层 `gtlv_core::Engine` 为 `Send + Sync` 且无内部可变状态，`detect` 可从多个线程并发调用。
 #[pyclass(frozen)]
 pub struct Detector {
-    engine: Mutex<Engine>,
+    engine: Engine,
 }
 
 #[pymethods]
@@ -71,9 +69,19 @@ impl Detector {
         let engine = py
             .detach(Engine::new)
             .map_err(|e| PyRuntimeError::new_err(format!("load models: {e}")))?;
-        Ok(Self {
-            engine: Mutex::new(engine),
-        })
+        Ok(Self { engine })
+    }
+
+    /// 从外部 NNEF 模型字节构造推理器（单路 YOLO26-JDE）。
+    #[staticmethod]
+    fn from_model(py: Python<'_>, model: &[u8]) -> PyResult<Self> {
+        if model.is_empty() {
+            return Err(PyValueError::new_err("model bytes must not be empty"));
+        }
+        let engine = py
+            .detach(|| Engine::from_bytes(model))
+            .map_err(|e| PyRuntimeError::new_err(format!("load model: {e}")))?;
+        Ok(Self { engine })
     }
 
     /// 对一张验证码图（PNG/JPEG 字节）做检测与特征提取。
@@ -87,11 +95,10 @@ impl Detector {
         if image.is_empty() {
             return Err(PyValueError::new_err("empty image"));
         }
-        // 推理不触及 Python 对象；释放 GIL 使调用方的协程或线程不被阻塞。
+        // 推理不触及 Python 对象；释放 GIL 使多线程可并行推理。
         let result = py.detach(|| {
-            let engine = self.engine.lock().map_err(|_| "engine mutex poisoned")?;
             let timer = PerfTimer::new(false);
-            engine
+            self.engine
                 .detect_and_extract(image, conf_threshold, &timer)
                 .map_err(|e| e.to_string())
         });
@@ -144,11 +151,22 @@ impl Detector {
     }
 }
 
+/// 还原滑动验证码乱序背景并返回缺口水平像素距离（0 表示未找到缺口）。
+#[pyfunction]
+fn slide_find_gap(py: Python<'_>, bg: &[u8], fullbg: &[u8]) -> PyResult<u32> {
+    if bg.is_empty() || fullbg.is_empty() {
+        return Err(PyValueError::new_err("empty image"));
+    }
+    py.detach(|| gtlv_core::slide::find_gap(bg, fullbg))
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Detector>()?;
     m.add_class::<DetectResult>()?;
     m.add_class::<Detection>()?;
-    m.add("__doc__", "gtlv-core 推理引擎的绑定。")?;
+    m.add_function(wrap_pyfunction!(slide_find_gap, m)?)?;
+    m.add("__doc__", "gtlv-core 推理引擎与滑动缺口定位的原生绑定。")?;
     Ok(())
 }

@@ -1,7 +1,7 @@
 import math
 import unittest
 
-from gtlv.matching import assign, euclidean
+from gtlv.matching import assign, assign_with_margin, euclidean
 
 
 def vec(x):
@@ -11,7 +11,7 @@ def vec(x):
 class MatchingTests(unittest.TestCase):
     def test_picks_nearest_and_skips_distractor(self):
         prompts = [vec(0.0), vec(10.0)]
-        answers = [vec(9.9), vec(5.0), vec(0.1)]  # index 1 is the distractor
+        answers = [vec(9.9), vec(5.0), vec(0.1)]  # 下标 1 为干扰字
         matches = assign(prompts, answers)
         self.assertEqual([m.answer_index for m in matches], [2, 0])
 
@@ -36,6 +36,22 @@ class MatchingTests(unittest.TestCase):
         prompts = [vec(10.0), vec(0.0)]
         answers = [vec(0.0), vec(10.0)]
         self.assertEqual([m.answer_index for m in assign(prompts, answers)], [1, 0])
+
+    def test_assign_with_margin_reports_second_best_gap(self):
+        # 最优 [2, 0]: 0.1 + 0.1 = 0.2；次优 [2, 1]: 0.1 + 5.0 = 5.1 -> margin = 4.9
+        prompts = [vec(0.0), vec(10.0)]
+        answers = [vec(9.9), vec(5.0), vec(0.1)]
+        matches, margin = assign_with_margin(prompts, answers)
+        self.assertEqual([m.answer_index for m in matches], [2, 0])
+        self.assertAlmostEqual(margin, 4.9, places=9)
+
+    def test_assign_with_margin_handles_ties_and_singleton(self):
+        # 完全并列时裕度为 0
+        _, tie_margin = assign_with_margin([vec(0.0)], [vec(1.0), vec(-1.0)])
+        self.assertAlmostEqual(tie_margin, 0.0, places=9)
+        # 仅一种排列时次优不存在，返回 inf
+        _, single_margin = assign_with_margin([vec(0.0)], [vec(1.0)])
+        self.assertTrue(math.isinf(single_margin))
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "gtlv"
-# Version lives in Cargo.toml; maturin propagates it here.
+# 版本号以 Cargo.toml 为准，由 maturin 填入。
 dynamic = ["version"]
 description = "Local gt V3 click and slide solving with an async client and embedded models"
 requires-python = ">=3.10"
@@ -22,8 +22,6 @@ classifiers = [
 dependencies = [
     "cryptography>=50.0.2,<51",  # w 参数所需的 AES-CBC 与 RSA
     "certifi>=2026.10.19",  # 默认 HTTP 客户端的 CA 信任库
-    'pillow>=12.3,<13; python_version < "3.11"',
-    'pillow>=13,<14; python_version >= "3.11"',
 ]
 
 [project.urls]

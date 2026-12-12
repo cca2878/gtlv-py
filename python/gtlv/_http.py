@@ -57,8 +57,8 @@ class HttpClient:
         ssl_context: Optional[ssl.SSLContext] = None,
     ) -> None:
         self.timeout = timeout
-        # Use the maintained CA bundle, including on hosts with an old OS store.
-        # Callers with a private CA can supply their own verifying context.
+        # 默认使用 certifi 维护的 CA 库，不依赖宿主机系统证书库的新旧。
+        # 使用私有 CA 的调用方可传入自己的校验上下文。
         self.ssl_context = (
             ssl_context if ssl_context is not None
             else ssl.create_default_context(cafile=certifi.where())

@@ -1,37 +1,20 @@
-"""滑动验证码求解：背景还原、缺口识别与轨迹生成。
+"""滑动验证码求解：原生背景还原与缺口识别 + 拟人轨迹生成。
 
-gt 将滑动背景切成 52 片乱序下发。还原后逐列比较带缺口背景与完整背景，即得缺口位置。
+gt 将滑动背景切成 52 片乱序下发。背景还原与逐列缺口识别在 Rust 原生层（``_native.slide_find_gap``）
+完成，无需 Pillow 依赖；轨迹生成与编码保留在 Python 层。
 """
 
 from __future__ import annotations
 
-import io
 import math
 import random
 from dataclasses import dataclass
 from typing import List, Sequence, Tuple
 
-from PIL import Image, ImageChops, UnidentifiedImageError
-
+from ._native import slide_find_gap as _native_slide_find_gap
 from .exceptions import UnsolvableImageError
 
 __all__ = ["SlideResult", "solve"]
-
-# 切片在原图中的排列顺序。索引为还原后的位置，值为其在乱序图中的位置。
-_OFFSETS = (
-    39, 38, 48, 49, 41, 40, 46, 47, 35, 34, 50, 51, 33, 32, 28, 29, 27, 26,
-    36, 37, 31, 30, 44, 45, 43, 42, 12, 13, 23, 22, 14, 15, 21, 20, 8, 9,
-    25, 24, 6, 7, 3, 2, 0, 1, 11, 10, 4, 5, 19, 18, 16, 17,
-)
-_SLICE_WIDTH = 10
-_SLICE_HEIGHT = 80
-_SOURCE_STRIDE = 12
-_RESTORED_WIDTH = 260
-_RESTORED_HEIGHT = 160
-# 单像素通道差之和低于该值视为噪声，不计入缺口判定。
-_NOISE_FLOOR = 50
-# 缺口不会出现在最左或最右的边缘区域。
-_EDGE_MARGIN = 40
 
 
 @dataclass(frozen=True)
@@ -49,65 +32,13 @@ def solve(bg: bytes, fullbg: bytes) -> SlideResult:
     :class:`~gtlv.exceptions.UnsolvableImageError`，调用方应更换图像重试。
     """
 
-    restored_bg = _restore(bg)
-    restored_fullbg = _restore(fullbg)
-    distance = _find_gap(restored_bg, restored_fullbg)
+    try:
+        distance = _native_slide_find_gap(bg, fullbg)
+    except (RuntimeError, ValueError) as exc:
+        raise UnsolvableImageError(str(exc)) from exc
     if distance <= 0:
         raise UnsolvableImageError("gap not found (distance={})".format(distance))
     return SlideResult(distance=distance, encrypted_track=_encode_track(_make_track(distance)))
-
-
-def _restore(data: bytes) -> Image.Image:
-    """把乱序切片重排成完整背景。"""
-
-    try:
-        image = Image.open(io.BytesIO(data)).convert("RGB")
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise UnsolvableImageError("cannot decode background image") from exc
-    width, height = image.size
-    if width < 310 or height < _RESTORED_HEIGHT:
-        raise UnsolvableImageError(
-            "background too small: {}x{} (need at least 310x160)".format(width, height)
-        )
-
-    restored = Image.new("RGB", (_RESTORED_WIDTH, _RESTORED_HEIGHT))
-    for index, offset in enumerate(_OFFSETS):
-        source_x = (offset % 26) * _SOURCE_STRIDE
-        source_y = _SLICE_HEIGHT if offset > 25 else 0
-        target_x = (index % 26) * _SLICE_WIDTH
-        target_y = _SLICE_HEIGHT if index > 25 else 0
-        slice_box = (source_x, source_y, source_x + _SLICE_WIDTH, source_y + _SLICE_HEIGHT)
-        restored.paste(image.crop(slice_box), (target_x, target_y))
-    return restored
-
-
-def _find_gap(bg: Image.Image, fullbg: Image.Image) -> int:
-    """返回差异最大的列，即缺口的水平位置。"""
-
-    width = min(bg.width, fullbg.width)
-    height = min(bg.height, fullbg.height)
-    if width <= 2 * _EDGE_MARGIN or height == 0:
-        return 0
-
-    box = (0, 0, width, height)
-    difference = ImageChops.difference(bg.crop(box), fullbg.crop(box)).tobytes()
-    # 三通道求和在 C 层完成，只有逐列累加在 Python。
-    per_pixel = list(map(sum, zip(difference[0::3], difference[1::3], difference[2::3])))
-
-    per_column = [0] * width
-    for row_start in range(0, len(per_pixel), width):
-        for x, value in enumerate(per_pixel[row_start : row_start + width]):
-            if value > _NOISE_FLOOR:
-                per_column[x] += value
-
-    window = per_column[_EDGE_MARGIN : width - _EDGE_MARGIN]
-    if not window:
-        return 0
-    peak = max(window)
-    if peak == 0:
-        return 0
-    # 并列时取最左侧的列。
-    return window.index(peak) + _EDGE_MARGIN
 
 
 def _make_track(distance: int) -> List[Tuple[int, int, int]]:

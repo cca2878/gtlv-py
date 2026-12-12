@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "gtlv-py"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "gtlv-core",
  "pyo3",

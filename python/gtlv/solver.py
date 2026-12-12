@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from . import matching
 from ._native import Detector
@@ -30,16 +31,32 @@ class ClickResult:
     """提示词字数。"""
     m: int
     """答案格数量，含干扰字，可大于 k。"""
+    margin: float = math.inf
+    """全局指派裕度（次优排列总距离 - 最优排列总距离）；值越小越接近歧义边界。
+
+    仅有一种合法排列时为 ``math.inf``。自行构造结果而不计算裕度时也取默认的 ``math.inf``，
+    表示「无歧义信息」，不会触发 :class:`~gtlv.client.Client` 的 ``min_margin`` 换图。
+    """
 
 
 class Solver:
     """点选求解器：进程内构造一次、反复调用 :meth:`solve`。
 
-    构造需加载模型，耗时数百毫秒。:meth:`solve` 可从多个线程调用，底层推理以互斥串行化。
+    构造需加载模型，耗时数百毫秒。:meth:`solve` 可从多个线程并发调用，推理期间释放 GIL。
     """
 
-    def __init__(self) -> None:
-        self._detector = Detector()
+    def __init__(self, *, _detector: Optional[Detector] = None) -> None:
+        self._detector = _detector if _detector is not None else Detector()
+
+    @classmethod
+    def from_model(cls, model: bytes) -> "Solver":
+        """从外部单路 YOLO26-JDE NNEF 模型字节构造求解器。
+
+        模型字节为空时抛出 :class:`ValueError`，无法解析或优化时抛出 :class:`RuntimeError`。
+        这是配置错误而非图像问题，故不使用 :class:`~gtlv.exceptions.UnsolvableImageError`。
+        """
+
+        return cls(_detector=Detector.from_model(model))
 
     def solve(self, image: bytes, conf_threshold: float = DEFAULT_CONF_THRESHOLD) -> ClickResult:
         """求解一张点选验证码图（PNG/JPEG 字节）。
@@ -50,7 +67,7 @@ class Solver:
 
         try:
             result = self._detector.detect(image, conf_threshold)
-        except RuntimeError as exc:  # 图像无法解码或推理失败
+        except (RuntimeError, ValueError) as exc:  # 空字节、图像无法解码或推理失败
             raise UnsolvableImageError(str(exc)) from exc
 
         m = len(result.detections)
@@ -72,7 +89,9 @@ class Solver:
                 )
             )
 
-        matches = matching.assign(result.prompt_features, result.answer_features)
+        matches, margin = matching.assign_with_margin(
+            result.prompt_features, result.answer_features
+        )
         if not matches:
             raise UnsolvableImageError("assignment produced no matches")
 
@@ -83,4 +102,4 @@ class Solver:
             coords.append(((x_min + x_max) / 2, (y_min + y_max) / 2))
             confidences.append(1.0 / (1.0 + match.distance))
 
-        return ClickResult(coords=coords, confidences=confidences, k=k, m=m)
+        return ClickResult(coords=coords, confidences=confidences, k=k, m=m, margin=margin)
